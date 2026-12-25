@@ -404,7 +404,7 @@ function renderMain(){
   </div>
   <div id="bar">
     <button id="menuBtn">Library</button>
-    <div class="title"><b>${esc(s.title||'Untitled')}</b><small>${esc(s.artist||'')} &middot; v8</small></div>
+    <div class="title"><b>${esc(s.title||'Untitled')}</b><small>${esc(s.artist||'')} &middot; v9</small></div>
     <div class="grp" title="Transpose"><button id="tDn">&minus;</button><span class="val" id="tVal">${key||'Key'}${semi?' ('+(semi>0?'+':'')+semi+')':''}</span><button id="tUp">+</button></div>
     <div class="grp" title="Text size"><button id="fDn">A&minus;</button><button id="fUp">A+</button></div>
     <button id="chBtn" class="${showChords?'on':''}">Chords</button>
@@ -448,7 +448,7 @@ function buildStage(s){
   padStage();
   model={items,lines,words,lineWords,...layout(s,count)}; activeK=-2; follow.pos=follow.c=0;
   stage.onclick=e=>{const l=e.target.closest('.ln');if(!l||l.dataset.k===undefined||sync.on)return;
-    if(follow.on){follow.c=follow.pos=model.lineWords[+l.dataset.k][0];follow.heardT=performance.now()/1000;follow.speechT=0;follow.lastT=0;return}
+    if(follow.on){follow.c=follow.pos=model.lineWords[+l.dataset.k][0];follow.heardT=follow.goodT=performance.now()/1000;follow.speechT=0;follow.lastT=0;return}
     setT(model.starts[+l.dataset.k]);};
   frame(true);
 }
@@ -496,19 +496,19 @@ function loop(ts){
   raf=requestAnimationFrame(loop);
 }
 function startPlay(){
-  if(playing||!model)return; stopFollow(); playing=true;
+  if(playing||!model)return; stopFollow(); playing=true; keepAwake(true);
   if(hasAudio){audio.playbackRate=rate;audio.play().catch(()=>{playing=false;updPlay()})}
   else{if(clockT<=0&&!sync.on&&clockT>-1)clockT=-3;lastTs=performance.now()}
   updPlay(); raf=requestAnimationFrame(t=>{lastTs=t;loop(t)});
 }
-function stopPlay(){playing=false;cancelAnimationFrame(raf);if(hasAudio)audio.pause();updPlay();const c=$('#count');if(c)c.classList.remove('show')}
+function stopPlay(){playing=false;if(!follow.on)keepAwake(false);cancelAnimationFrame(raf);if(hasAudio)audio.pause();updPlay();const c=$('#count');if(c)c.classList.remove('show')}
 function updPlay(){const b=$('#playBtn');if(b)b.innerHTML=playing?'&#10074;&#10074; Pause':'&#9654; Play'}
 
 /* ---------- follow my voice (teleprompter) ---------- */
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
 const fst={state:'idle',heard:'',err:'',results:0,restarts:0,matched:0};
-function hud(){const el=$('#fstat');if(!el||!follow.on)return;el.textContent='Mic: '+fst.state+'  |  results '+fst.results+'  |  restarts '+fst.restarts+'  |  word '+follow.c+'/'+(model?model.words.length:0)+(fst.err?'  |  error: '+fst.err:'')+'\nHeard: '+(fst.heard||'(nothing yet)')}
-const follow={on:false,pos:0,c:0,pace:2.2,lastT:0,lastC:0,heardT:0,speechT:0,resT:0,gen:0,dog:0,ts:0,rec:null,active:-2};
+function hud(){const el=$('#fstat');if(!el||!follow.on)return;el.textContent='Mic: '+fst.state+'  |  results '+fst.results+'  |  restarts '+fst.restarts+'  |  '+(performance.now()/1000-follow.goodT<4?'locked':'searching')+' word '+follow.c+'/'+(model?model.words.length:0)+(fst.err?'  |  error: '+fst.err:'')+'\nHeard: '+(fst.heard||'(nothing yet)')}
+const follow={on:false,pos:0,c:0,pace:2.2,lastT:0,lastC:0,heardT:0,goodT:0,speechT:0,resT:0,hudT:0,gen:0,dog:0,ts:0,rec:null,active:-2};
 const normW=w=>w.toLowerCase().replace(/[^a-z0-9']/g,'').replace(/^'+|'+$/g,'');
 function lev1(a,b){
   if(Math.abs(a.length-b.length)>1)return false; let i=0,j=0,d=0;
@@ -528,8 +528,10 @@ function matchHeard(raw){
   if(!follow.on||!model)return;
   const H=raw.map(normW).filter(Boolean).slice(-6), W=model.words;
   if(!H.length||!W.length)return;
-  const now=performance.now()/1000, lost=now-follow.heardT>5, n=H.length;
+  const now=performance.now()/1000, n=H.length;
+  const lost=now-follow.goodT>4;            // no solid match for 4s -> search the whole song
   const lo=lost?0:Math.max(0,follow.c-6), hi=lost?W.length:Math.min(W.length,follow.c+40);
+  const pen=lost?.004:.04;
   let best=-1,bf=-1e9,bsc=0;
   for(let j=lo;j<hi;j++){
     let sc=0;
@@ -538,18 +540,20 @@ function matchHeard(raw){
       for(let d=-1;d<=1&&!ok;d++){const w=W[ideal+d];if(w&&ideal+d<=j&&wordsEq(H[i],w.n))ok=true}
       if(ok)sc+=(i===n-1?1.5:1);
     }
-    const f=sc-(lost?0:Math.abs(j-follow.c)*.04);
+    const f=sc-Math.abs(j-follow.c)*pen;
     if(f>bf){bf=f;best=j;bsc=sc}
   }
-  const need=n===1?(H[0].length>=4?1.4:99):(lost?2.4:(H[n-1].length>=4?1.5:2));
-  if(best<0||bsc<need)return;
+  if(best<0)return;
+  let need=n===1?(H[0].length>=4?1.4:99):(lost?(follow.goodT?3:2.4):(H[n-1].length>=4?1.5:2));
+  if(!lost&&Math.abs(best-follow.c)>10)need=Math.max(need,3);   // big jumps need solid proof
+  if(bsc<need)return;
   const newc=best+1;
   if(newc>follow.c){
     if(follow.lastT){const dt=now-follow.lastT;if(dt>.4){const inst=Math.max(.6,Math.min(6,(newc-follow.lastC)/dt));follow.pace=.65*follow.pace+.35*inst;follow.lastT=now;follow.lastC=newc}}
     else{follow.lastT=now;follow.lastC=newc}
   }
-  follow.c=newc; follow.heardT=now;
-  if(newc>=follow.pos||newc<follow.pos-2)follow.pos=newc;
+  follow.c=newc; follow.heardT=now; if(bsc>=3)follow.goodT=now;
+  if(newc>=follow.pos||newc<follow.pos-2||lost)follow.pos=newc;
 }
 function renderFollow(){
   const W=model.words,L=model.lines; if(!W.length)return;
@@ -570,9 +574,21 @@ function followLoop(ts){
   const dt=Math.min(.1,(ts-follow.ts)/1000); follow.ts=ts;
   const now=performance.now()/1000, cap=follow.c+4;
   if(now-follow.speechT<2&&follow.pos<cap)follow.pos=Math.min(cap,follow.pos+follow.pace*dt);
-  renderFollow(); hud(); const pv=$('#paceVal'); if(pv)pv.textContent=follow.pace.toFixed(1)+' words/s';
+  renderFollow(); if(ts-follow.hudT>250){follow.hudT=ts;hud()} const pv=$('#paceVal'); if(pv)pv.textContent=follow.pace.toFixed(1)+' words/s';
   requestAnimationFrame(followLoop);
 }
+let wl=null;
+async function keepAwake(on){
+  try{
+    if(on){if(!wl&&navigator.wakeLock){wl=await navigator.wakeLock.request('screen');wl.addEventListener('release',()=>{wl=null})}}
+    else if(wl){await wl.release();wl=null}
+  }catch(_){}
+}
+document.addEventListener('visibilitychange',()=>{
+  if(document.visibilityState!=='visible')return;
+  if(follow.on||playing)keepAwake(true);
+  if(follow.on){const r=follow.rec;follow.gen++;try{r&&r.abort()}catch(_){}spawnRec()}
+});
 function spawnRec(){
   if(!follow.on)return;
   const gen=++follow.gen; let rec;
@@ -609,20 +625,20 @@ function startFollow(){
   if(!SR){toast('This browser has no speech recognition, so it cannot follow your voice.');return}
   if(!model||!model.words.length){toast('Add lyrics first');return}
   stopPlay(); if(sync.on)endSync(false);
-  Object.assign(follow,{on:true,active:-2,lastT:0,heardT:0,speechT:0,ts:performance.now()});
+  Object.assign(follow,{on:true,active:-2,lastT:0,heardT:0,goodT:0,speechT:0,ts:performance.now()});
   Object.assign(fst,{state:'starting',heard:'',err:'',results:0,restarts:0}); document.body.classList.add('following'); hud();
   if(follow.pos<0)follow.pos=follow.c=0;
-  spawnRec();
+  keepAwake(true); spawnRec();
   clearInterval(follow.dog);
   follow.dog=setInterval(()=>{ // restart the recognizer if it has gone quiet for a long time
-    if(follow.on&&performance.now()/1000-follow.resT>15){const r=follow.rec;follow.gen++;try{r&&r.abort()}catch(_){}spawnRec()}
+    if(follow.on&&performance.now()/1000-follow.resT>25){const r=follow.rec;follow.gen++;try{r&&r.abort()}catch(_){}spawnRec()}
   },3000);
   const b=$('#voiceBtn'); if(b){b.classList.add('on');b.innerHTML='&#9679; Listening (tap to stop)'}
   toast('Start singing. Tap any line to jump there.');
   requestAnimationFrame(followLoop);
 }
 function stopFollow(){
-  if(!follow.on)return; follow.on=false; follow.gen++; clearInterval(follow.dog); document.body.classList.remove('following');
+  if(!follow.on)return; follow.on=false; follow.gen++; clearInterval(follow.dog); document.body.classList.remove('following'); if(!playing)keepAwake(false);
   try{const r=follow.rec;follow.rec=null;if(r){r.onend=null;r.abort()}}catch(_){}
   const b=$('#voiceBtn'); if(b){b.classList.remove('on');b.innerHTML='&#127908; Follow my voice'}
   const pv=$('#paceVal'); if(pv)pv.textContent='';
@@ -671,7 +687,7 @@ function bind(){
   $('#chBtn').onclick=e=>{showChords=!showChords;document.body.classList.toggle('nochords',!showChords);e.currentTarget.classList.toggle('on',showChords);save()};
   $('#editBtn').onclick=()=>openEditor(s);
   $('#playBtn').onclick=()=>playing?stopPlay():(sync.on?tap():startPlay());
-  $('#rewBtn').onclick=()=>{const was=playing;stopPlay();follow.c=follow.pos=0;follow.heardT=0;follow.lastT=0;if(hasAudio)audio.currentTime=0;clockT=0;model.lines.forEach((L,k)=>setLit(k,0));activeK=-2;frame(true);$('#stage').scrollTo({top:0})};
+  $('#rewBtn').onclick=()=>{const was=playing;stopPlay();follow.c=follow.pos=0;follow.heardT=follow.goodT=0;follow.lastT=0;if(hasAudio)audio.currentTime=0;clockT=0;model.lines.forEach((L,k)=>setLit(k,0));activeK=-2;frame(true);$('#stage').scrollTo({top:0})};
   $('#rate').oninput=e=>{rate=+e.target.value;$('#rateVal').textContent=rate.toFixed(2)+'x';audio.playbackRate=rate};
   $('#audioBtn').onclick=()=>{hasAudio?clearAudio():$('#audioFile').click()};
   $('#syncBtn').onclick=startSync;
