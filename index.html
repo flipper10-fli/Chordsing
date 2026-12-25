@@ -404,7 +404,7 @@ function renderMain(){
   </div>
   <div id="bar">
     <button id="menuBtn">Library</button>
-    <div class="title"><b>${esc(s.title||'Untitled')}</b><small>${esc(s.artist||'')} &middot; v10</small></div>
+    <div class="title"><b>${esc(s.title||'Untitled')}</b><small>${esc(s.artist||'')} &middot; v11</small></div>
     <div class="grp" title="Transpose"><button id="tDn">&minus;</button><span class="val" id="tVal">${key||'Key'}${semi?' ('+(semi>0?'+':'')+semi+')':''}</span><button id="tUp">+</button></div>
     <div class="grp" title="Text size"><button id="fDn">A&minus;</button><button id="fUp">A+</button></div>
     <button id="chBtn" class="${showChords?'on':''}">Chords</button>
@@ -448,7 +448,7 @@ function buildStage(s){
   padStage();
   model={items,lines,words,lineWords,...layout(s,count)}; activeK=-2; follow.pos=follow.c=0;
   stage.onclick=e=>{const l=e.target.closest('.ln');if(!l||l.dataset.k===undefined||sync.on)return;
-    if(follow.on){follow.c=follow.pos=model.lineWords[+l.dataset.k][0];follow.heardT=follow.goodT=performance.now()/1000;follow.speechT=0;follow.lastT=0;return}
+    if(follow.on){follow.c=follow.pos=model.lineWords[+l.dataset.k][0];follow.heardT=follow.goodT=performance.now()/1000;follow.speechT=0;follow.lastT=0;follow.pend=null;return}
     setT(model.starts[+l.dataset.k]);};
   frame(true);
 }
@@ -508,7 +508,7 @@ function updPlay(){const b=$('#playBtn');if(b)b.innerHTML=playing?'&#10074;&#100
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
 const fst={state:'idle',heard:'',err:'',results:0,restarts:0,matched:0};
 function hud(){const el=$('#fstat');if(!el||!follow.on)return;el.textContent='Mic: '+fst.state+'  |  results '+fst.results+'  |  restarts '+fst.restarts+'  |  '+(performance.now()/1000-follow.goodT<4?'locked':'searching')+' word '+follow.c+'/'+(model?model.words.length:0)+(fst.err?'  |  error: '+fst.err:'')+'\nHeard: '+(fst.heard||'(nothing yet)')+(fst.results===0&&performance.now()/1000-follow.startT>6?'\nNo words received from the iPad yet. Try singing a little louder, or check Settings > General > Keyboard > Enable Dictation.':'')+'\nLanguage: '+(follow.lang||navigator.language||'?')}
-const follow={on:false,pos:0,c:0,pace:2.2,lastT:0,lastC:0,heardT:0,goodT:0,speechT:0,resT:0,hudT:0,startT:0,lang:'',triedAlt:false,gen:0,dog:0,ts:0,rec:null,active:-2};
+const follow={on:false,pos:0,c:0,pace:2.2,lastT:0,lastC:0,heardT:0,goodT:0,speechT:0,resT:0,hudT:0,pend:null,startT:0,lang:'',triedAlt:false,gen:0,dog:0,ts:0,rec:null,active:-2};
 const normW=w=>w.toLowerCase().replace(/[^a-z0-9']/g,'').replace(/^'+|'+$/g,'');
 function lev1(a,b){
   if(Math.abs(a.length-b.length)>1)return false; let i=0,j=0,d=0;
@@ -524,36 +524,56 @@ function wordsEq(a,b){
   if(a.length>=3&&b.length>=3&&(a.startsWith(b)||b.startsWith(a)))return true;
   return a.length>=4&&b.length>=4&&lev1(a,b);
 }
-function matchHeard(raw){
-  if(!follow.on||!model)return;
-  const H=raw.map(normW).filter(Boolean).slice(-6), W=model.words;
-  if(!H.length||!W.length)return;
-  const now=performance.now()/1000, n=H.length;
-  const lost=now-follow.goodT>4;            // no solid match for 4s -> search the whole song
-  const lo=lost?0:Math.max(0,follow.c-6), hi=lost?W.length:Math.min(W.length,follow.c+40);
-  const pen=lost?.004:.04;
-  let best=-1,bf=-1e9,bsc=0;
+function scanMatch(H,W,lo,hi,pen,c,skipLo,skipHi){
+  const n=H.length; let best=-1,bf=-1e9,bsc=0;
   for(let j=lo;j<hi;j++){
+    if(j>=skipLo&&j<skipHi)continue;
     let sc=0;
     for(let i=0;i<n;i++){
       const ideal=j-(n-1-i); let ok=false;
       for(let d=-1;d<=1&&!ok;d++){const w=W[ideal+d];if(w&&ideal+d<=j&&wordsEq(H[i],w.n))ok=true}
       if(ok)sc+=(i===n-1?1.5:1);
     }
-    const f=sc-Math.abs(j-follow.c)*pen;
+    const f=sc-Math.abs(j-c)*pen;
     if(f>bf){bf=f;best=j;bsc=sc}
   }
-  if(best<0)return;
-  let need=n===1?(H[0].length>=4?1.4:99):(lost?(follow.goodT?3:2.4):(H[n-1].length>=4?1.5:2));
-  if(!lost&&Math.abs(best-follow.c)>10)need=Math.max(need,3);   // big jumps need solid proof
-  if(bsc<need)return;
-  const newc=best+1;
-  if(newc>follow.c){
-    if(follow.lastT){const dt=now-follow.lastT;if(dt>.4){const inst=Math.max(.6,Math.min(6,(newc-follow.lastC)/dt));follow.pace=.65*follow.pace+.35*inst;follow.lastT=now;follow.lastC=newc}}
-    else{follow.lastT=now;follow.lastC=newc}
+  return {j:best,sc:bsc};
+}
+function matchHeard(raw){
+  if(!follow.on||!model)return;
+  const H=raw.map(normW).filter(Boolean).slice(-6), W=model.words;
+  if(!H.length||!W.length)return;
+  const now=performance.now()/1000, n=H.length, c=follow.c, first=!follow.goodT;
+  const nLo=Math.max(0,c-6), nHi=Math.min(W.length,c+14);
+  const longLast=H[n-1].length>=4;
+  const needNear=n===1?(longLast?1.4:99):(longLast?1.5:2);
+  // 1) the normal case: you are close to where we think you are
+  const nr=scanMatch(H,W,nLo,nHi,.04,c,0,0);
+  let pick=(!first&&nr.j>=0&&nr.sc>=needNear)?nr:null;
+  let far=false;
+  // 2) somewhere else in the song matches much better: only believe it if it keeps progressing
+  if(n>=(first?2:3)){
+    const fr=scanMatch(H,W,0,W.length,.004,c,first?0:nLo,first?0:nHi);
+    const needFar=first?2.4:3.4;
+    if(fr.j>=0&&fr.sc>=needFar&&fr.sc>=(pick?pick.sc:0)+1.5){
+      if(first){pick=fr;far=true}
+      else{
+        const pd=follow.pend;
+        if(pd&&now-pd.t>.8&&now-pd.t<6&&fr.j>=pd.j+2&&fr.j-pd.j<=14){pick=fr;far=true;follow.pend=null}
+        else if(!pd||now-pd.t>=6||fr.j<pd.j||fr.j-pd.j>14)follow.pend={j:fr.j,t:now};
+      }
+    }
   }
-  follow.c=newc; follow.heardT=now; if(bsc>=3)follow.goodT=now;
-  if(newc>=follow.pos||newc<follow.pos-2||lost)follow.pos=newc;
+  if(!pick)return;
+  if(!far)follow.pend=null;
+  const newc=pick.j+1, jump=newc-follow.lastC;
+  if(newc>follow.c){
+    const dt=now-follow.lastT;
+    if(follow.lastT&&dt>.4&&jump>0&&jump<=8){const inst=Math.max(.6,Math.min(6,jump/dt));follow.pace=.65*follow.pace+.35*inst;follow.lastT=now;follow.lastC=newc}
+    else if(!follow.lastT||jump>8||jump<0){follow.lastT=now;follow.lastC=newc}
+  }
+  follow.c=newc; follow.heardT=now; if(pick.sc>=3||far)follow.goodT=now;
+  if(far||newc>=follow.pos||newc<follow.pos-2)follow.pos=newc;
 }
 function renderFollow(){
   const W=model.words,L=model.lines; if(!W.length)return;
@@ -629,7 +649,7 @@ function startFollow(){
   if(!SR){toast('This browser has no speech recognition, so it cannot follow your voice.');return}
   if(!model||!model.words.length){toast('Add lyrics first');return}
   stopPlay(); if(sync.on)endSync(false);
-  Object.assign(follow,{on:true,active:-2,lastT:0,heardT:0,goodT:0,speechT:0,ts:performance.now(),startT:performance.now()/1000,lang:'',triedAlt:false});
+  Object.assign(follow,{on:true,active:-2,pend:null,lastT:0,heardT:0,goodT:0,speechT:0,ts:performance.now(),startT:performance.now()/1000,lang:'',triedAlt:false});
   Object.assign(fst,{state:'starting',heard:'',err:'',results:0,restarts:0}); document.body.classList.add('following'); hud();
   if(follow.pos<0)follow.pos=follow.c=0;
   keepAwake(true); spawnRec();
