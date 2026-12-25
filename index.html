@@ -404,7 +404,7 @@ function renderMain(){
   </div>
   <div id="bar">
     <button id="menuBtn">Library</button>
-    <div class="title"><b>${esc(s.title||'Untitled')}</b><small>${esc(s.artist||'')} &middot; v11</small></div>
+    <div class="title"><b>${esc(s.title||'Untitled')}</b><small>${esc(s.artist||'')} &middot; v12</small></div>
     <div class="grp" title="Transpose"><button id="tDn">&minus;</button><span class="val" id="tVal">${key||'Key'}${semi?' ('+(semi>0?'+':'')+semi+')':''}</span><button id="tUp">+</button></div>
     <div class="grp" title="Text size"><button id="fDn">A&minus;</button><button id="fUp">A+</button></div>
     <button id="chBtn" class="${showChords?'on':''}">Chords</button>
@@ -508,7 +508,7 @@ function updPlay(){const b=$('#playBtn');if(b)b.innerHTML=playing?'&#10074;&#100
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
 const fst={state:'idle',heard:'',err:'',results:0,restarts:0,matched:0};
 function hud(){const el=$('#fstat');if(!el||!follow.on)return;el.textContent='Mic: '+fst.state+'  |  results '+fst.results+'  |  restarts '+fst.restarts+'  |  '+(performance.now()/1000-follow.goodT<4?'locked':'searching')+' word '+follow.c+'/'+(model?model.words.length:0)+(fst.err?'  |  error: '+fst.err:'')+'\nHeard: '+(fst.heard||'(nothing yet)')+(fst.results===0&&performance.now()/1000-follow.startT>6?'\nNo words received from the iPad yet. Try singing a little louder, or check Settings > General > Keyboard > Enable Dictation.':'')+'\nLanguage: '+(follow.lang||navigator.language||'?')}
-const follow={on:false,pos:0,c:0,pace:2.2,lastT:0,lastC:0,heardT:0,goodT:0,speechT:0,resT:0,hudT:0,pend:null,startT:0,lang:'',triedAlt:false,gen:0,dog:0,ts:0,rec:null,active:-2};
+const follow={on:false,pos:0,c:0,pace:2.2,lastT:0,lastC:0,heardT:0,goodT:0,speechT:0,resT:0,hudT:0,pend:null,started:false,spawnT:0,resumeUntil:0,startT:0,lang:'',triedAlt:false,gen:0,dog:0,ts:0,rec:null,active:-2};
 const normW=w=>w.toLowerCase().replace(/[^a-z0-9']/g,'').replace(/^'+|'+$/g,'');
 function lev1(a,b){
   if(Math.abs(a.length-b.length)>1)return false; let i=0,j=0,d=0;
@@ -544,7 +544,8 @@ function matchHeard(raw){
   const H=raw.map(normW).filter(Boolean).slice(-6), W=model.words;
   if(!H.length||!W.length)return;
   const now=performance.now()/1000, n=H.length, c=follow.c, first=!follow.goodT;
-  const nLo=Math.max(0,c-6), nHi=Math.min(W.length,c+14);
+  const resuming=now<follow.resumeUntil;
+  const nLo=Math.max(0,c-6), nHi=Math.min(W.length,c+(resuming?34:14));
   const longLast=H[n-1].length>=4;
   const needNear=n===1?(longLast?1.4:99):(longLast?1.5:2);
   // 1) the normal case: you are close to where we think you are
@@ -573,7 +574,8 @@ function matchHeard(raw){
     else if(!follow.lastT||jump>8||jump<0){follow.lastT=now;follow.lastC=newc}
   }
   follow.c=newc; follow.heardT=now; if(pick.sc>=3||far)follow.goodT=now;
-  if(far||newc>=follow.pos||newc<follow.pos-2)follow.pos=newc;
+  if(resuming)follow.resumeUntil=0;
+  if(far||resuming||newc>=follow.pos||follow.pos>newc+1.5)follow.pos=newc;
 }
 function renderFollow(){
   const W=model.words,L=model.lines; if(!W.length)return;
@@ -594,8 +596,8 @@ function renderFollow(){
 function followLoop(ts){
   if(!follow.on)return;
   const dt=Math.min(.1,(ts-follow.ts)/1000); follow.ts=ts;
-  const now=performance.now()/1000, cap=follow.c+4;
-  if(now-follow.speechT<2&&follow.pos<cap)follow.pos=Math.min(cap,follow.pos+follow.pace*dt);
+  const now=performance.now()/1000, cap=follow.c+1;
+  if(now-follow.speechT<1.2&&now-follow.heardT<2.5&&follow.pos<cap)follow.pos=Math.min(cap,follow.pos+Math.max(1,Math.min(3.5,follow.pace))*dt);
   renderFollow(); if(ts-follow.hudT>250){follow.hudT=ts;hud()} const pv=$('#paceVal'); if(pv)pv.textContent=follow.pace.toFixed(1)+' words/s';
   requestAnimationFrame(followLoop);
 }
@@ -620,14 +622,14 @@ function spawnRec(){
   rec.continuous=true; rec.interimResults=true; rec.lang=follow.lang||navigator.language||'en-US';
   rec.onresult=e=>{
     if(gen!==follow.gen)return;
-    const now=performance.now()/1000; follow.speechT=now; follow.resT=now;
+    const now=performance.now()/1000; if(now-follow.speechT>3&&follow.goodT)follow.resumeUntil=now+6; follow.speechT=now; follow.resT=now;
     const R=e.results, ws=[];
     for(let i=Math.max(0,R.length-2);i<R.length;i++)if(R[i]&&R[i][0])ws.push(...R[i][0].transcript.trim().split(/\s+/));
     fst.results++; fst.state='hearing you'; fst.heard=ws.slice(-8).join(' ');
     try{matchHeard(ws)}catch(err){fst.err='match: '+err.message}
     hud();
   };
-  rec.onstart=()=>{fst.state='listening';hud()};
+  rec.onstart=()=>{follow.started=true;fst.state='listening';hud()};
   rec.onaudiostart=()=>{fst.state='mic open';hud()};
   rec.onspeechstart=()=>{fst.state='speech detected';hud()};
   rec.onerror=e=>{
@@ -636,13 +638,14 @@ function spawnRec(){
   };
   rec.onend=()=>{
     if(!follow.on||gen!==follow.gen)return;
-    fst.restarts++; fst.state='restarting'; hud();
+    fst.restarts++; fst.state='restarting'; follow.started=false; hud();
     setTimeout(()=>{
       if(!follow.on||gen!==follow.gen)return;
-      try{rec.start();follow.resT=performance.now()/1000}catch(_){spawnRec()}
-    },250);
+      follow.spawnT=performance.now()/1000;
+      try{rec.start();follow.resT=performance.now()/1000}catch(_){setTimeout(spawnRec,400)}
+    },300);
   };
-  follow.rec=rec; follow.resT=performance.now()/1000;
+  follow.rec=rec; follow.resT=follow.spawnT=performance.now()/1000; follow.started=false;
   try{rec.start()}catch(e){setTimeout(spawnRec,500)}
 }
 function startFollow(){
@@ -656,8 +659,8 @@ function startFollow(){
   clearInterval(follow.dog);
   follow.dog=setInterval(()=>{ // restart the recognizer if it has gone quiet for a long time
     const nowS=performance.now()/1000;
-    if(follow.on&&fst.results===0&&!follow.triedAlt&&nowS-follow.startT>8){follow.triedAlt=true;follow.lang='en-US';const r=follow.rec;follow.gen++;try{r&&r.abort()}catch(_){}spawnRec();return}
-    if(follow.on&&nowS-follow.resT>25){const r=follow.rec;follow.gen++;try{r&&r.abort()}catch(_){}spawnRec()}
+    if(follow.on&&fst.results===0&&!follow.triedAlt&&nowS-follow.startT>20){follow.triedAlt=true;follow.lang='en-US';const r=follow.rec;follow.gen++;try{r&&r.abort()}catch(_){}setTimeout(spawnRec,400);return}
+    if(follow.on&&!follow.started&&nowS-follow.spawnT>6){const r=follow.rec;follow.gen++;try{r&&r.abort()}catch(_){}setTimeout(spawnRec,400)}   // a start that never completed
   },3000);
   const b=$('#voiceBtn'); if(b){b.classList.add('on');b.innerHTML='&#9679; Listening (tap to stop)'}
   toast('Start singing. Tap any line to jump there.');
