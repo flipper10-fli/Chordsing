@@ -54,6 +54,8 @@ label{display:block;font-size:12px;color:var(--dim);margin:10px 0 4px;text-trans
 
 <style>
 #main{display:flex;flex-direction:column;min-width:0;min-height:0;position:relative;overflow:hidden}
+#fstat{display:none;padding:6px 14px;font-size:13px;color:var(--dim);border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums;white-space:pre-wrap}
+body.following #fstat{display:block}
 #dock{flex:none;border-top:1px solid var(--line);background:var(--panel)}
 #bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 14px;background:var(--panel);border-top:1px solid var(--line)}
 #menuBtn{display:none}
@@ -388,7 +390,7 @@ function renderMain(){
   if(!s){main.innerHTML='<div id="empty"><h2>No songs yet</h2><p>Tap <b>Add song</b> to paste chords and lyrics.</p></div>';return}
   const semi=s.semis||0, key=transposeKey(s.key,semi);
   main.innerHTML=`<div id="stage"></div>
-  <div id="dock"><div id="syncbar"><p id="syncMsg"></p><button id="syncCancel">Cancel</button><button id="syncUndo">Undo</button><button id="tap" class="primary">TAP</button></div>
+  <div id="dock"><div id="fstat"></div><div id="syncbar"><p id="syncMsg"></p><button id="syncCancel">Cancel</button><button id="syncUndo">Undo</button><button id="tap" class="primary">TAP</button></div>
   <div id="transport">
     <button id="playBtn" class="primary" style="min-width:96px">&#9654; Play</button>
     <button id="rewBtn">&#8634; Start</button>
@@ -402,7 +404,7 @@ function renderMain(){
   </div>
   <div id="bar">
     <button id="menuBtn">Library</button>
-    <div class="title"><b>${esc(s.title||'Untitled')}</b><small>${esc(s.artist||'')} &middot; v7 (controls at bottom)</small></div>
+    <div class="title"><b>${esc(s.title||'Untitled')}</b><small>${esc(s.artist||'')} &middot; v8</small></div>
     <div class="grp" title="Transpose"><button id="tDn">&minus;</button><span class="val" id="tVal">${key||'Key'}${semi?' ('+(semi>0?'+':'')+semi+')':''}</span><button id="tUp">+</button></div>
     <div class="grp" title="Text size"><button id="fDn">A&minus;</button><button id="fUp">A+</button></div>
     <button id="chBtn" class="${showChords?'on':''}">Chords</button>
@@ -504,6 +506,8 @@ function updPlay(){const b=$('#playBtn');if(b)b.innerHTML=playing?'&#10074;&#100
 
 /* ---------- follow my voice (teleprompter) ---------- */
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+const fst={state:'idle',heard:'',err:'',results:0,restarts:0,matched:0};
+function hud(){const el=$('#fstat');if(!el||!follow.on)return;el.textContent='Mic: '+fst.state+'  |  results '+fst.results+'  |  restarts '+fst.restarts+'  |  word '+follow.c+'/'+(model?model.words.length:0)+(fst.err?'  |  error: '+fst.err:'')+'\nHeard: '+(fst.heard||'(nothing yet)')}
 const follow={on:false,pos:0,c:0,pace:2.2,lastT:0,lastC:0,heardT:0,speechT:0,resT:0,gen:0,dog:0,ts:0,rec:null,active:-2};
 const normW=w=>w.toLowerCase().replace(/[^a-z0-9']/g,'').replace(/^'+|'+$/g,'');
 function lev1(a,b){
@@ -537,7 +541,7 @@ function matchHeard(raw){
     const f=sc-(lost?0:Math.abs(j-follow.c)*.04);
     if(f>bf){bf=f;best=j;bsc=sc}
   }
-  const need=n===1?(H[0].length>=4?1.4:99):(lost?3:2);
+  const need=n===1?(H[0].length>=4?1.4:99):(lost?2.4:(H[n-1].length>=4?1.5:2));
   if(best<0||bsc<need)return;
   const newc=best+1;
   if(newc>follow.c){
@@ -566,7 +570,7 @@ function followLoop(ts){
   const dt=Math.min(.1,(ts-follow.ts)/1000); follow.ts=ts;
   const now=performance.now()/1000, cap=follow.c+4;
   if(now-follow.speechT<2&&follow.pos<cap)follow.pos=Math.min(cap,follow.pos+follow.pace*dt);
-  renderFollow(); const pv=$('#paceVal'); if(pv)pv.textContent=follow.pace.toFixed(1)+' words/s';
+  renderFollow(); hud(); const pv=$('#paceVal'); if(pv)pv.textContent=follow.pace.toFixed(1)+' words/s';
   requestAnimationFrame(followLoop);
 }
 function spawnRec(){
@@ -579,13 +583,20 @@ function spawnRec(){
     const now=performance.now()/1000; follow.speechT=now; follow.resT=now;
     const R=e.results, ws=[];
     for(let i=Math.max(0,R.length-2);i<R.length;i++)if(R[i]&&R[i][0])ws.push(...R[i][0].transcript.trim().split(/\s+/));
-    matchHeard(ws);
+    fst.results++; fst.state='hearing you'; fst.heard=ws.slice(-8).join(' ');
+    try{matchHeard(ws)}catch(err){fst.err='match: '+err.message}
+    hud();
   };
+  rec.onstart=()=>{fst.state='listening';hud()};
+  rec.onaudiostart=()=>{fst.state='mic open';hud()};
+  rec.onspeechstart=()=>{fst.state='speech detected';hud()};
   rec.onerror=e=>{
+    fst.err=e.error+(e.message?' ('+e.message+')':''); hud();
     if(e.error==='not-allowed'||e.error==='service-not-allowed'){toast('Microphone or speech recognition is blocked on this page. Open the app directly in Safari (not inside Claude) and allow the microphone.');stopFollow()}
   };
   rec.onend=()=>{
     if(!follow.on||gen!==follow.gen)return;
+    fst.restarts++; fst.state='restarting'; hud();
     setTimeout(()=>{
       if(!follow.on||gen!==follow.gen)return;
       try{rec.start();follow.resT=performance.now()/1000}catch(_){spawnRec()}
@@ -599,6 +610,7 @@ function startFollow(){
   if(!model||!model.words.length){toast('Add lyrics first');return}
   stopPlay(); if(sync.on)endSync(false);
   Object.assign(follow,{on:true,active:-2,lastT:0,heardT:0,speechT:0,ts:performance.now()});
+  Object.assign(fst,{state:'starting',heard:'',err:'',results:0,restarts:0}); document.body.classList.add('following'); hud();
   if(follow.pos<0)follow.pos=follow.c=0;
   spawnRec();
   clearInterval(follow.dog);
@@ -610,7 +622,7 @@ function startFollow(){
   requestAnimationFrame(followLoop);
 }
 function stopFollow(){
-  if(!follow.on)return; follow.on=false; follow.gen++; clearInterval(follow.dog);
+  if(!follow.on)return; follow.on=false; follow.gen++; clearInterval(follow.dog); document.body.classList.remove('following');
   try{const r=follow.rec;follow.rec=null;if(r){r.onend=null;r.abort()}}catch(_){}
   const b=$('#voiceBtn'); if(b){b.classList.remove('on');b.innerHTML='&#127908; Follow my voice'}
   const pv=$('#paceVal'); if(pv)pv.textContent='';
