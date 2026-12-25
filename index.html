@@ -404,7 +404,7 @@ function renderMain(){
   </div>
   <div id="bar">
     <button id="menuBtn">Library</button>
-    <div class="title"><b>${esc(s.title||'Untitled')}</b><small>${esc(s.artist||'')} &middot; v9</small></div>
+    <div class="title"><b>${esc(s.title||'Untitled')}</b><small>${esc(s.artist||'')} &middot; v10</small></div>
     <div class="grp" title="Transpose"><button id="tDn">&minus;</button><span class="val" id="tVal">${key||'Key'}${semi?' ('+(semi>0?'+':'')+semi+')':''}</span><button id="tUp">+</button></div>
     <div class="grp" title="Text size"><button id="fDn">A&minus;</button><button id="fUp">A+</button></div>
     <button id="chBtn" class="${showChords?'on':''}">Chords</button>
@@ -507,8 +507,8 @@ function updPlay(){const b=$('#playBtn');if(b)b.innerHTML=playing?'&#10074;&#100
 /* ---------- follow my voice (teleprompter) ---------- */
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
 const fst={state:'idle',heard:'',err:'',results:0,restarts:0,matched:0};
-function hud(){const el=$('#fstat');if(!el||!follow.on)return;el.textContent='Mic: '+fst.state+'  |  results '+fst.results+'  |  restarts '+fst.restarts+'  |  '+(performance.now()/1000-follow.goodT<4?'locked':'searching')+' word '+follow.c+'/'+(model?model.words.length:0)+(fst.err?'  |  error: '+fst.err:'')+'\nHeard: '+(fst.heard||'(nothing yet)')}
-const follow={on:false,pos:0,c:0,pace:2.2,lastT:0,lastC:0,heardT:0,goodT:0,speechT:0,resT:0,hudT:0,gen:0,dog:0,ts:0,rec:null,active:-2};
+function hud(){const el=$('#fstat');if(!el||!follow.on)return;el.textContent='Mic: '+fst.state+'  |  results '+fst.results+'  |  restarts '+fst.restarts+'  |  '+(performance.now()/1000-follow.goodT<4?'locked':'searching')+' word '+follow.c+'/'+(model?model.words.length:0)+(fst.err?'  |  error: '+fst.err:'')+'\nHeard: '+(fst.heard||'(nothing yet)')+(fst.results===0&&performance.now()/1000-follow.startT>6?'\nNo words received from the iPad yet. Try singing a little louder, or check Settings > General > Keyboard > Enable Dictation.':'')+'\nLanguage: '+(follow.lang||navigator.language||'?')}
+const follow={on:false,pos:0,c:0,pace:2.2,lastT:0,lastC:0,heardT:0,goodT:0,speechT:0,resT:0,hudT:0,startT:0,lang:'',triedAlt:false,gen:0,dog:0,ts:0,rec:null,active:-2};
 const normW=w=>w.toLowerCase().replace(/[^a-z0-9']/g,'').replace(/^'+|'+$/g,'');
 function lev1(a,b){
   if(Math.abs(a.length-b.length)>1)return false; let i=0,j=0,d=0;
@@ -557,7 +557,9 @@ function matchHeard(raw){
 }
 function renderFollow(){
   const W=model.words,L=model.lines; if(!W.length)return;
+  if(!isFinite(follow.pos)){follow.pos=follow.c=0}
   const p=follow.pos, wi=Math.min(W.length-1,Math.floor(p)), fr=p-Math.floor(p);
+  if(!W[wi])return;
   const a=p>=W.length?L.length-1:W[wi].k;
   for(let k=0;k<L.length;k++){
     const [f,l]=model.lineWords[k]; let tg=0;
@@ -584,16 +586,18 @@ async function keepAwake(on){
     else if(wl){await wl.release();wl=null}
   }catch(_){}
 }
+let hiddenAt=0;
 document.addEventListener('visibilitychange',()=>{
-  if(document.visibilityState!=='visible')return;
+  if(document.visibilityState==='hidden'){hiddenAt=performance.now()/1000;return}
   if(follow.on||playing)keepAwake(true);
-  if(follow.on){const r=follow.rec;follow.gen++;try{r&&r.abort()}catch(_){}spawnRec()}
+  if(follow.on&&hiddenAt&&performance.now()/1000-hiddenAt>3){const r=follow.rec;follow.gen++;try{r&&r.abort()}catch(_){}spawnRec()}
+  hiddenAt=0;
 });
 function spawnRec(){
   if(!follow.on)return;
   const gen=++follow.gen; let rec;
   try{rec=new SR()}catch(e){toast('Speech recognition is blocked here.');stopFollow();return}
-  rec.continuous=true; rec.interimResults=true; rec.lang=navigator.language||'en-US';
+  rec.continuous=true; rec.interimResults=true; rec.lang=follow.lang||navigator.language||'en-US';
   rec.onresult=e=>{
     if(gen!==follow.gen)return;
     const now=performance.now()/1000; follow.speechT=now; follow.resT=now;
@@ -625,13 +629,15 @@ function startFollow(){
   if(!SR){toast('This browser has no speech recognition, so it cannot follow your voice.');return}
   if(!model||!model.words.length){toast('Add lyrics first');return}
   stopPlay(); if(sync.on)endSync(false);
-  Object.assign(follow,{on:true,active:-2,lastT:0,heardT:0,goodT:0,speechT:0,ts:performance.now()});
+  Object.assign(follow,{on:true,active:-2,lastT:0,heardT:0,goodT:0,speechT:0,ts:performance.now(),startT:performance.now()/1000,lang:'',triedAlt:false});
   Object.assign(fst,{state:'starting',heard:'',err:'',results:0,restarts:0}); document.body.classList.add('following'); hud();
   if(follow.pos<0)follow.pos=follow.c=0;
   keepAwake(true); spawnRec();
   clearInterval(follow.dog);
   follow.dog=setInterval(()=>{ // restart the recognizer if it has gone quiet for a long time
-    if(follow.on&&performance.now()/1000-follow.resT>25){const r=follow.rec;follow.gen++;try{r&&r.abort()}catch(_){}spawnRec()}
+    const nowS=performance.now()/1000;
+    if(follow.on&&fst.results===0&&!follow.triedAlt&&nowS-follow.startT>8){follow.triedAlt=true;follow.lang='en-US';const r=follow.rec;follow.gen++;try{r&&r.abort()}catch(_){}spawnRec();return}
+    if(follow.on&&nowS-follow.resT>25){const r=follow.rec;follow.gen++;try{r&&r.abort()}catch(_){}spawnRec()}
   },3000);
   const b=$('#voiceBtn'); if(b){b.classList.add('on');b.innerHTML='&#9679; Listening (tap to stop)'}
   toast('Start singing. Tap any line to jump there.');
